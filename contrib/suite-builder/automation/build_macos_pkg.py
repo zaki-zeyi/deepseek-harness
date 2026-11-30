@@ -66,10 +66,26 @@ def fingerprint(root):
             if file.is_symlink():
                 result[key] = ('link', os.readlink(file))
             elif file.is_file():
-                result[key] = ('file', digest(file), file.stat().st_mode & 0o111)
+                result[key] = ('file', digest(file), file.stat().st_mode & 0o777)
             else:
-                result[key] = ('directory',)
+                result[key] = ('directory', file.stat().st_mode & 0o777)
     return result
+
+
+def normalize_payload_modes(root):
+    """System-installed files are root-owned and must remain readable by ordinary users."""
+    root.chmod(0o755)
+    changed = 0
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            file = pathlib.Path(parent) / name
+            if file.is_symlink():
+                continue
+            mode = 0o755 if file.is_dir() or file.stat().st_mode & 0o111 else 0o644
+            if file.stat().st_mode & 0o777 != mode:
+                file.chmod(mode)
+                changed += 1
+    return changed
 
 
 def main():
@@ -94,6 +110,7 @@ def main():
     run('/usr/bin/ditto', '-x', '-k', archive, extracted)
     app = extracted / APP
     minimum_os = plistlib.loads((app / 'Contents/Info.plist').read_bytes())['LSMinimumSystemVersion']
+    repaired_modes = normalize_payload_modes(app)
     run('/bin/bash', extracted / '修复签名.command', app)
     payload = work / 'payload'
     payload.mkdir()
@@ -149,6 +166,7 @@ def main():
                             {'name': 'pkg-under-600mb', 'status': 'passed'}],
               'packageSignature': 'Unsigned test PKG; app is ad-hoc signed; no Apple notarization',
               'minimumMacOS': minimum_os,
+              'systemInstallPermissionRepairs': repaired_modes,
               'macInstallerGUITested': False}
     report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2))
     run('node', ROOT / 'automation/ci-mac-smoke.mjs', 'arm64', installed, report_file)

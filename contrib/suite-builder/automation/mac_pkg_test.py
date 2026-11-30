@@ -3,10 +3,32 @@ import pathlib
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from build_macos_pkg import digest, distribution, fingerprint, verify_input
+from build_macos_pkg import digest, distribution, fingerprint, normalize_payload_modes, verify_input
 
 
 class MacPkgTest(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'System-install read and execute permissions require POSIX semantics')
+    def test_root_owned_payload_remains_readable_without_following_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = pathlib.Path(temp)
+            root = parent / 'app'
+            root.mkdir(mode=0o700)
+            manifest = root / 'package.json'
+            manifest.write_bytes(b'{}')
+            manifest.chmod(0o600)
+            executable = root / 'node'
+            executable.write_bytes(b'native executable')
+            executable.chmod(0o700)
+            outside = parent / 'outside'
+            outside.write_bytes(b'outside fixture')
+            outside.chmod(0o600)
+            (root / 'external-link').symlink_to(outside)
+            normalize_payload_modes(root)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(manifest.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(outside.stat().st_mode & 0o777, 0o600)
+
     def test_pinned_input_rejects_changed_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
             file = pathlib.Path(temp) / 'input.zip'
