@@ -124,15 +124,20 @@ def main():
     choices.write_bytes(plistlib.dumps([{'choiceIdentifier': 'suite', 'choiceAttribute': 'customLocation',
                                         'attributeSetting': str(destination)}]))
     resolved = run('/usr/sbin/installer', '-pkg', package, '-target', '/',
-                   '-applyChoiceChangesXML', choices, '-showChoicesAfterApplyingChangesXML', capture=True)
+                   '-showChoicesAfterApplyingChangesXML', choices, capture=True)
     resolved_choices = plistlib.loads(resolved.encode())
     if not any(c.get('choiceIdentifier') == 'suite' and c.get('choiceAttribute') == 'customLocation'
                and c.get('attributeSetting') == str(destination) for c in resolved_choices):
         raise RuntimeError('Installer did not accept the custom installation location')
     run('/usr/bin/sudo', '-n', '/usr/sbin/installer', '-pkg', package, '-target', '/',
         '-applyChoiceChangesXML', choices)
-    if not installed.is_dir() or fingerprint(installed) != expected:
-        raise RuntimeError('Installed PKG bytes, executable modes or links differ from the signed payload')
+    if not installed.is_dir():
+        raise RuntimeError('PKG did not install to the chosen location: ' + str(installed))
+    actual = fingerprint(installed)
+    if actual != expected:
+        changed = [(key, expected.get(key), actual.get(key)) for key in sorted(expected.keys() | actual.keys())
+                   if expected.get(key) != actual.get(key)]
+        raise RuntimeError('Installed PKG differs from signed payload: ' + repr(changed[:5]))
     report_file = out / 'report-pkg.json'
     report = {**source, 'status': 'pkg-installed-static-verified', 'artifact': str(package),
               'bytes': package.stat().st_size, 'sha256': digest(package),
