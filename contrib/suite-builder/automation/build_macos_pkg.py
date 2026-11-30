@@ -99,7 +99,7 @@ def main():
     run('/usr/bin/ditto', app, payload / APP)
     expected = fingerprint(payload / APP)
     components = work / 'components.plist'
-    run('/usr/bin/pkgbuild', '--analyze', '--root', payload, '--component-plist', components)
+    run('/usr/bin/pkgbuild', '--analyze', '--root', payload, components)
     bundles = plistlib.loads(components.read_bytes())
     for bundle in bundles:
         bundle['BundleIsRelocatable'] = False
