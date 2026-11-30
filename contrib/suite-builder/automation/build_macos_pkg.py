@@ -1,0 +1,159 @@
+"""Build and natively install a test PKG from the pinned, verified offline Mac payload."""
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+APP = 'DeepSeek Harness Suite.app'
+IDENTIFIER = 'org.dsh-community.suite.pkgtest'
+LIMIT = 600_000_000
+
+
+def digest(file):
+    with open(file, 'rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def verify_input(file, pin):
+    if file.stat().st_size != pin['bytes'] or digest(file) != pin['sha256']:
+        raise RuntimeError('Pinned PKG input checksum mismatch: ' + file.name)
+
+
+def download(pin, target):
+    request = urllib.request.Request(pin['url'], headers={'User-Agent': 'dsh-suite-pkg-test'})
+    with urllib.request.urlopen(request, timeout=180) as response, target.open('xb') as stream:
+        shutil.copyfileobj(response, stream)
+    verify_input(target, pin)
+
+
+def run(*args, capture=False):
+    print('+ ' + ' '.join(map(str, args)), flush=True)
+    result = subprocess.run(list(map(str, args)), check=True, timeout=1800,
+                            stdout=subprocess.PIPE if capture else None, text=True)
+    return result.stdout
+
+
+def distribution():
+    root = ET.Element('installer-gui-script', minSpecVersion='2')
+    ET.SubElement(root, 'title').text = 'DeepSeek Harness Suite · M 系列测试安装包'
+    ET.SubElement(root, 'options', {'customize': 'always', 'require-scripts': 'false'})
+    ET.SubElement(root, 'domains', enable_localSystem='true', enable_currentUserHome='false', enable_anywhere='true')
+    outline = ET.SubElement(root, 'choices-outline')
+    ET.SubElement(outline, 'line', choice='suite')
+    choice = ET.SubElement(root, 'choice', id='suite', title='DeepSeek Harness Suite',
+                           description='行研 v0.13.28 与离线运行依赖；不含 Orb 或语音模型。',
+                           customLocation='/Applications', customLocationAllowAlternateVolumes='true')
+    ET.SubElement(choice, 'pkg-ref', id=IDENTIFIER)
+    ET.SubElement(root, 'pkg-ref', id=IDENTIFIER, version='1.1.0').text = 'suite-component.pkg'
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+
+
+def fingerprint(root):
+    """Compare installed bytes, executable modes and symlink targets without following links."""
+    result = {}
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            file = pathlib.Path(parent) / name
+            key = file.relative_to(root).as_posix()
+            if file.is_symlink():
+                result[key] = ('link', os.readlink(file))
+            elif file.is_file():
+                result[key] = ('file', digest(file), file.stat().st_mode & 0o111)
+            else:
+                result[key] = ('directory',)
+    return result
+
+
+def main():
+    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
+        raise RuntimeError('PKG requires a native Apple Silicon runner')
+    out = ROOT / 'dist/automated/macos-pkg-test'
+    out.mkdir(parents=True, exist_ok=False)
+    build = ROOT / 'build'
+    build.mkdir(exist_ok=True)
+    work = pathlib.Path(tempfile.mkdtemp(prefix='PKG 原生验收 ', dir=build))
+    pins = json.loads((ROOT / 'automation/mac-pkg-input.json').read_text())
+    archive, source_report = work / 'source.zip', work / 'source-report.json'
+    download(pins['zip'], archive)
+    download(pins['report'], source_report)
+    source = json.loads(source_report.read_text())
+    if (source['status'] != 'packaged-native-verified' or source['sha256'] != pins['zip']['sha256']
+            or source['bytes'] != pins['zip']['bytes'] or source['orbIncluded']
+            or not any(p['name'] == 'dsh-industry-research' and p['version'] == '0.13.28'
+                       for p in source['inventory']['plugins'])):
+        raise RuntimeError('Source ZIP was not the verified v0.13.28 package')
+    extracted = work / 'source'
+    run('/usr/bin/ditto', '-x', '-k', archive, extracted)
+    app = extracted / APP
+    run('/bin/bash', extracted / '修复签名.command', app)
+    payload = work / 'payload'
+    payload.mkdir()
+    run('/usr/bin/ditto', app, payload / APP)
+    expected = fingerprint(payload / APP)
+    components = work / 'components.plist'
+    run('/usr/bin/pkgbuild', '--analyze', '--root', payload, '--component-plist', components)
+    bundles = plistlib.loads(components.read_bytes())
+    for bundle in bundles:
+        bundle['BundleIsRelocatable'] = False
+        bundle['BundleOverwriteAction'] = 'upgrade'
+    components.write_bytes(plistlib.dumps(bundles))
+    component = work / 'suite-component.pkg'
+    run('/usr/bin/pkgbuild', '--root', payload, '--identifier', IDENTIFIER,
+        '--version', '1.1.0', '--install-location', '/Applications', '--component-plist', components,
+        '--compression', 'latest', component)
+    xml = work / 'Distribution.xml'
+    xml.write_bytes(distribution())
+    package = out / 'DeepSeek-Harness-Suite-1.1.0-industry-0.13.28-mac-arm64-test.pkg'
+    run('/usr/bin/productbuild', '--distribution', xml, '--package-path', work, package)
+    if package.stat().st_size >= LIMIT:
+        raise RuntimeError('PKG exceeds the 600 MB limit')
+    print(json.dumps({'pkgBytes': package.stat().st_size, 'orbIncluded': False}), flush=True)
+    # Use Installer's actual custom-location choice, rather than extracting the package.
+    destination = pathlib.Path(tempfile.mkdtemp(prefix='DSH PKG 中文 自定义位置 ', dir=os.environ['RUNNER_TEMP']))
+    installed = destination / APP
+    choices = work / 'choices.plist'
+    choices.write_bytes(plistlib.dumps([{'choiceIdentifier': 'suite', 'choiceAttribute': 'customLocation',
+                                        'attributeSetting': str(destination)}]))
+    resolved = run('/usr/sbin/installer', '-pkg', package, '-target', '/',
+                   '-applyChoiceChangesXML', choices, '-showChoicesAfterApplyingChangesXML', capture=True)
+    resolved_choices = plistlib.loads(resolved.encode())
+    if not any(c.get('choiceIdentifier') == 'suite' and c.get('choiceAttribute') == 'customLocation'
+               and c.get('attributeSetting') == str(destination) for c in resolved_choices):
+        raise RuntimeError('Installer did not accept the custom installation location')
+    run('/usr/bin/sudo', '-n', '/usr/sbin/installer', '-pkg', package, '-target', '/',
+        '-applyChoiceChangesXML', choices)
+    if not installed.is_dir() or fingerprint(installed) != expected:
+        raise RuntimeError('Installed PKG bytes, executable modes or links differ from the signed payload')
+    report_file = out / 'report-pkg.json'
+    report = {**source, 'status': 'pkg-installed-static-verified', 'artifact': str(package),
+              'bytes': package.stat().st_size, 'sha256': digest(package),
+              'sourceZipSha256': source['sha256'], 'packagerSourceCommit': os.environ.get('GITHUB_SHA'),
+              'sourceRuntimeChecks': source['macNativeChecks'], 'macNativeChecks': [], 'macRuntimeTested': False,
+              'pkgChecks': [{'name': 'installer-custom-location-unicode-and-spaces', 'status': 'passed'},
+                            {'name': 'installed-payload-bytes-modes-and-links', 'status': 'passed',
+                             'entries': len(expected)},
+                            {'name': 'pkg-under-600mb', 'status': 'passed'}],
+              'packageSignature': 'Unsigned test PKG; app is ad-hoc signed; no Apple notarization',
+              'macInstallerGUITested': False}
+    report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    run('node', ROOT / 'automation/ci-mac-smoke.mjs', 'arm64', installed, report_file)
+    verified = json.loads(report_file.read_text())
+    if verified['status'] != 'packaged-native-verified' or not verified['macRuntimeTested']:
+        raise RuntimeError('Installed PKG native acceptance did not finish')
+    verified['status'] = 'pkg-installed-native-verified'
+    report_file.write_text(json.dumps(verified, ensure_ascii=False, indent=2))
+    (out / 'SHA256SUMS.txt').write_text(''.join(digest(f) + '  ' + f.name + '\n'
+                                              for f in [package, report_file]))
+    print('Verified installed Apple Silicon PKG: ' + package.name, flush=True)
+
+
+if __name__ == '__main__':
+    main()

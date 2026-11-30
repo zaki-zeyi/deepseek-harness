@@ -9,13 +9,18 @@ assertRunner(`darwin-${arch}`);
 const version=JSON.parse(fs.readFileSync(path.join(root,'automation/runtime-rules.json'))).version;
 const out=path.join(root,`dist/automated/macos-${version}`);
 const archive=path.join(out,`DeepSeek-Harness-Suite-${version}-mac-${arch}.zip`);
-const unpacked=path.join(root,'build/macOS 自定义安装 验收');
-if(fs.existsSync(unpacked))throw Error('Smoke directory must be fresh');
-fs.mkdirSync(unpacked,{recursive:true});
-const extraction=await command('/usr/bin/ditto',['-x','-k',archive,unpacked]);
-if(/Not a central directory signature/i.test(extraction))throw Error('macOS rejected the installer ZIP directory');
-const app=path.join(unpacked,'DeepSeek Harness Suite.app'),resources=path.join(app,'Contents/Resources');
-await command('/bin/bash',[path.join(unpacked,'修复签名.command'),app],{cwd:unpacked});
+// An installed-app argument exercises the actual PKG installation with these same probes.
+const installedApp=process.argv[3]&&path.resolve(process.argv[3]);
+const unpacked=installedApp?path.dirname(installedApp):path.join(root,'build/macOS 自定义安装 验收');
+if(!installedApp){
+  if(fs.existsSync(unpacked))throw Error('Smoke directory must be fresh');
+  fs.mkdirSync(unpacked,{recursive:true});
+  const extraction=await command('/usr/bin/ditto',['-x','-k',archive,unpacked]);
+  if(/Not a central directory signature/i.test(extraction))throw Error('macOS rejected the installer ZIP directory');
+}
+const app=installedApp||path.join(unpacked,'DeepSeek Harness Suite.app'),resources=path.join(app,'Contents/Resources');
+if(installedApp)await command('/usr/bin/codesign',['--verify','--deep','--verbose=2',app]);
+else await command('/bin/bash',[path.join(unpacked,'修复签名.command'),app],{cwd:unpacked});
 const bin=path.join(resources,'dependencies/bin'),node=path.join(resources,'runtime/primary-runtime/dependencies/node/bin/node');
 const env={PATH:bin+path.delimiter+'/usr/bin:/bin:/usr/sbin:/sbin',DSH_HOME:path.join(unpacked,'home'),DSH_TELEMETRY_DISABLED:'1'};
 const checks=[];
@@ -39,9 +44,9 @@ fs.writeFileSync(native,`const {createRequire}=require('node:module');const fs=r
 await command(node,[native],{env,timeout:60000});
 checks.push({name:'native-sharp-image-and-pty-child',status:'passed'});
 checks.push(...await verifyWindowsProfiles({resources,payload:path.join(resources,'app'),node,plugins:inventory.plugins,env}));
-const reportFile=path.join(out,`report-darwin-${arch}.json`),report=JSON.parse(fs.readFileSync(reportFile));
+const reportFile=process.argv[4]||path.join(out,`report-darwin-${arch}.json`),report=JSON.parse(fs.readFileSync(reportFile));
 report.macNativeChecks=checks;report.macRuntimeTested=true;report.macApplicationUITested=false;
 report.status='packaged-native-verified';
-report.signing='Package includes local ad-hoc signing scripts; no Apple notarization credentials were used';
+report.signing=installedApp?'Installed app ad-hoc signature verified; no Apple notarization credentials were used':'Package includes local ad-hoc signing scripts; no Apple notarization credentials were used';
 fs.writeFileSync(reportFile,JSON.stringify(report,null,2));
 console.log(`macOS ${arch}: native runtime checks passed`);

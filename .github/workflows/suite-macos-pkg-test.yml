@@ -1,0 +1,54 @@
+name: Community suite Mac PKG test
+
+on:
+  push:
+    branches: [codex/suite-pkg-test-20261130]
+    paths:
+      - .github/workflows/suite-macos-pkg-test.yml
+      - contrib/suite-builder/automation/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-pkg-test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pkg:
+    name: Build and install Apple Silicon PKG
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: contrib/suite-builder
+        shell: bash
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: contrib/suite-builder
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check PKG integrity and custom-location guards
+        run: python3 -m unittest discover -s automation -p 'mac_pkg_test.py'
+      - name: Package verified payload and install to custom location
+        run: python3 -u automation/build_macos_pkg.py
+      - name: Upload verified PKG test installer
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: suite-mac-arm64-pkg-test-${{ github.run_number }}
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            contrib/suite-builder/dist/automated/macos-pkg-test/*.pkg
+            contrib/suite-builder/dist/automated/macos-pkg-test/report-pkg.json
+            contrib/suite-builder/dist/automated/macos-pkg-test/SHA256SUMS.txt

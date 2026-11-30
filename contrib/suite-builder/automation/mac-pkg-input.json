@@ -1,0 +1,12 @@
+{
+  "zip": {
+    "url": "https://github.com/zaki-zeyi/deepseek-harness/releases/download/community-mac-arm64-1.1.0-industry-0.13.28-build-17/DeepSeek-Harness-Suite-1.1.0-mac-arm64.zip",
+    "sha256": "8352553b7b7a5061bb955ea6f52f4a3d45e27926faf1295aa6d6279a7ae833dd",
+    "bytes": 575611451
+  },
+  "report": {
+    "url": "https://github.com/zaki-zeyi/deepseek-harness/releases/download/community-mac-arm64-1.1.0-industry-0.13.28-build-17/report-darwin-arm64.json",
+    "sha256": "7fb6ae2251f38416d241b749353bea3370d4f3c58846c370a052beb682f56b9c",
+    "bytes": 7341
+  }
+}
