@@ -93,6 +93,7 @@ def main():
     extracted = work / 'source'
     run('/usr/bin/ditto', '-x', '-k', archive, extracted)
     app = extracted / APP
+    minimum_os = plistlib.loads((app / 'Contents/Info.plist').read_bytes())['LSMinimumSystemVersion']
     run('/bin/bash', extracted / '修复签名.command', app)
     payload = work / 'payload'
     payload.mkdir()
@@ -108,7 +109,7 @@ def main():
     component = work / 'suite-component.pkg'
     run('/usr/bin/pkgbuild', '--root', payload, '--identifier', IDENTIFIER,
         '--version', '1.1.0', '--install-location', '/Applications', '--component-plist', components,
-        '--compression', 'latest', component)
+        '--compression', 'latest', '--min-os-version', minimum_os, component)
     xml = work / 'Distribution.xml'
     xml.write_bytes(distribution())
     package = out / 'DeepSeek-Harness-Suite-1.1.0-industry-0.13.28-mac-arm64-test.pkg'
@@ -142,6 +143,7 @@ def main():
                              'entries': len(expected)},
                             {'name': 'pkg-under-600mb', 'status': 'passed'}],
               'packageSignature': 'Unsigned test PKG; app is ad-hoc signed; no Apple notarization',
+              'minimumMacOS': minimum_os,
               'macInstallerGUITested': False}
     report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2))
     run('node', ROOT / 'automation/ci-mac-smoke.mjs', 'arm64', installed, report_file)
