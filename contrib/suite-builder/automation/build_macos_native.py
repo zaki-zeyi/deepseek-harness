@@ -73,6 +73,7 @@ def verify_archive(archive, plugins, orb):
 def main():
     if sys.platform != 'darwin' or os.uname().machine != 'arm64':
         raise RuntimeError('Build and validate on a native Apple Silicon Mac')
+    orb_size_preparation = '--orb-size-preparation' in sys.argv[1:]
     magpie_build()
     owned = BASE / 'native-arm64'
     if owned.exists():
@@ -151,6 +152,15 @@ def main():
         package = json.loads((res / 'app/package.json').read_text())
         package['dshSuite']['plugins'] = [p['name'] for p in inv['plugins']]
         (res / 'app/package.json').write_text(json.dumps(package, indent=2))
+        if orb_size_preparation:
+            # This is an isolated measurement input, never a verified release ZIP.
+            prepared = {'status': 'prepared-orb-size-test', 'target': 'darwin-arm64',
+                        'preparedApp': str(app), 'orbIncluded': True, 'inventory': inv,
+                        'coreVersion': inv['coreVersion'], 'sourceCommit': os.environ.get('GITHUB_SHA'),
+                        'macRuntimeTested': False, 'macApplicationUITested': False}
+            (OUT / 'orb-size-source.json').write_text(json.dumps(prepared, ensure_ascii=False, indent=2))
+            print('Prepared Orb and dedicated Electron for isolated PKG size measurement', flush=True)
+            return
         write_zip(delivery, artifact)
         size = artifact.stat().st_size
         print(json.dumps({'orbIncluded': orb, 'bytes': size, 'limit': LIMIT}), flush=True)

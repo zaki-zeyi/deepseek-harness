@@ -1,4 +1,5 @@
 """Build and natively install a test PKG from the pinned, verified offline Mac payload."""
+import argparse
 import hashlib
 import json
 import os
@@ -41,15 +42,16 @@ def run(*args, capture=False):
     return result.stdout
 
 
-def distribution():
+def distribution(orb=False):
     root = ET.Element('installer-gui-script', minSpecVersion='2')
     ET.SubElement(root, 'title').text = 'DeepSeek Harness Suite · M 系列测试安装包'
     ET.SubElement(root, 'options', {'customize': 'always', 'require-scripts': 'false'})
     ET.SubElement(root, 'domains', enable_localSystem='true', enable_currentUserHome='false', enable_anywhere='true')
     outline = ET.SubElement(root, 'choices-outline')
     ET.SubElement(outline, 'line', choice='suite')
+    description = '行研 v0.13.28 与离线运行依赖；' + ('包含 Orb，不含语音模型。' if orb else '不含 Orb 或语音模型。')
     choice = ET.SubElement(root, 'choice', id='suite', title='DeepSeek Harness Suite',
-                           description='行研 v0.13.28 与离线运行依赖；不含 Orb 或语音模型。',
+                           description=description,
                            customLocation='/Applications', customLocationAllowAlternateVolumes='true')
     ET.SubElement(choice, 'pkg-ref', id=IDENTIFIER)
     ET.SubElement(root, 'pkg-ref', id=IDENTIFIER, version='1.1.0').text = 'suite-component.pkg'
@@ -89,26 +91,38 @@ def normalize_payload_modes(root):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--orb-size-test', type=pathlib.Path, metavar='PREPARED_SOURCE_REPORT')
+    orb_size_source = parser.parse_args().orb_size_test
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise RuntimeError('PKG requires a native Apple Silicon runner')
-    out = ROOT / 'dist/automated/macos-pkg-test'
+    out = ROOT / ('dist/automated/macos-pkg-orb-size-test' if orb_size_source else 'dist/automated/macos-pkg-test')
     out.mkdir(parents=True, exist_ok=False)
     build = ROOT / 'build'
     build.mkdir(exist_ok=True)
     work = pathlib.Path(tempfile.mkdtemp(prefix='PKG 原生验收 ', dir=build))
-    pins = json.loads((ROOT / 'automation/mac-pkg-input.json').read_text())
-    archive, source_report = work / 'source.zip', work / 'source-report.json'
-    download(pins['zip'], archive)
-    download(pins['report'], source_report)
-    source = json.loads(source_report.read_text())
-    if (source['status'] != 'packaged-native-verified' or source['sha256'] != pins['zip']['sha256']
-            or source['bytes'] != pins['zip']['bytes'] or source['orbIncluded']
-            or not any(p['name'] == 'dsh-industry-research' and p['version'] == '0.13.28'
-                       for p in source['inventory']['plugins'])):
-        raise RuntimeError('Source ZIP was not the verified v0.13.28 package')
-    extracted = work / 'source'
-    run('/usr/bin/ditto', '-x', '-k', archive, extracted)
-    app = extracted / APP
+    if orb_size_source:
+        source = json.loads(orb_size_source.read_text())
+        app = pathlib.Path(source['preparedApp']).resolve()
+        if (source['status'] != 'prepared-orb-size-test' or not source['orbIncluded']
+                or not app.is_relative_to((ROOT / 'build').resolve())
+                or not any(p['name'] == 'dsh-orb' and p['version'] == '0.2.1' for p in source['inventory']['plugins'])):
+            raise RuntimeError('Unexpected Orb size measurement input')
+        extracted = app.parent
+    else:
+        pins = json.loads((ROOT / 'automation/mac-pkg-input.json').read_text())
+        archive, source_report = work / 'source.zip', work / 'source-report.json'
+        download(pins['zip'], archive)
+        download(pins['report'], source_report)
+        source = json.loads(source_report.read_text())
+        if (source['status'] != 'packaged-native-verified' or source['sha256'] != pins['zip']['sha256']
+                or source['bytes'] != pins['zip']['bytes'] or source['orbIncluded']):
+            raise RuntimeError('Source ZIP was not the verified package')
+        extracted = work / 'source'
+        run('/usr/bin/ditto', '-x', '-k', archive, extracted)
+        app = extracted / APP
+    if not any(p['name'] == 'dsh-industry-research' and p['version'] == '0.13.28' for p in source['inventory']['plugins']):
+        raise RuntimeError('Industry version differs from the comparison package')
     minimum_os = plistlib.loads((app / 'Contents/Info.plist').read_bytes())['LSMinimumSystemVersion']
     repaired_modes = normalize_payload_modes(app)
     run('/bin/bash', extracted / '修复签名.command', app)
@@ -128,12 +142,28 @@ def main():
         '--version', '1.1.0', '--install-location', '/Applications', '--component-plist', components,
         '--compression', 'latest', '--min-os-version', minimum_os, component)
     xml = work / 'Distribution.xml'
-    xml.write_bytes(distribution())
-    package = out / 'DeepSeek-Harness-Suite-1.1.0-industry-0.13.28-mac-arm64-test.pkg'
+    xml.write_bytes(distribution(bool(orb_size_source)))
+    suffix = 'with-orb-size-test' if orb_size_source else 'test'
+    package = out / ('DeepSeek-Harness-Suite-1.1.0-industry-0.13.28-mac-arm64-' + suffix + '.pkg')
     run('/usr/bin/productbuild', '--distribution', xml, '--package-path', work, package)
-    if package.stat().st_size >= LIMIT:
+    if package.stat().st_size >= LIMIT and not orb_size_source:
         raise RuntimeError('PKG exceeds the 600 MB limit')
-    print(json.dumps({'pkgBytes': package.stat().st_size, 'orbIncluded': False}), flush=True)
+    print(json.dumps({'pkgBytes': package.stat().st_size, 'orbIncluded': bool(orb_size_source)}), flush=True)
+    if orb_size_source:
+        # A measurement has no installation or runtime acceptance claim, even below the limit.
+        measured = {**source, 'status': 'pkg-size-measured-only', 'artifact': str(package),
+                    'bytes': package.stat().st_size, 'sha256': digest(package),
+                    'limitBytes': LIMIT, 'under600MB': package.stat().st_size < LIMIT,
+                    'withoutOrbComparisonBytes': 388993531,
+                    'differenceBytes': package.stat().st_size - 388993531,
+                    'minimumMacOS': minimum_os, 'systemInstallPermissionRepairs': repaired_modes,
+                    'macRuntimeTested': False, 'macInstallerGUITested': False,
+                    'packageSignature': 'Unsigned size-test PKG; app ad-hoc signed; no Apple notarization'}
+        report_file = out / 'report-pkg-orb-size.json'
+        report_file.write_text(json.dumps(measured, ensure_ascii=False, indent=2))
+        (out / 'SHA256SUMS.txt').write_text(''.join(digest(f) + '  ' + f.name + '\n' for f in [package, report_file]))
+        print(json.dumps({k: measured[k] for k in ['status', 'bytes', 'differenceBytes', 'under600MB', 'sha256']}), flush=True)
+        return
     # Use Installer's actual custom-location choice, rather than extracting the package.
     destination = pathlib.Path(tempfile.mkdtemp(prefix='DSH PKG 中文 自定义位置 ', dir=os.environ['RUNNER_TEMP']))
     installed = destination / APP

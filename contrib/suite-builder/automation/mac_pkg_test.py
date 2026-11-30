@@ -47,6 +47,11 @@ class MacPkgTest(unittest.TestCase):
         self.assertEqual(root.find('options').get('customize'), 'always')
         self.assertEqual(choice.find('pkg-ref').get('id'), root.find('pkg-ref').get('id'))
 
+    def test_orb_measurement_installer_describes_its_actual_payload(self):
+        text = ET.fromstring(distribution(True)).find('choice').get('description')
+        self.assertIn('包含 Orb', text)
+        self.assertNotIn('不含 Orb', text)
+
     def test_installed_comparison_detects_content_change(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

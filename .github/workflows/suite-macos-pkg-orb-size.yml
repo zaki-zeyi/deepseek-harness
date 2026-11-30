@@ -1,0 +1,67 @@
+name: Community suite Orb PKG size test
+
+on:
+  push:
+    branches: [codex/suite-pkg-orb-size-20261130]
+    paths:
+      - .github/workflows/suite-macos-pkg-orb-size.yml
+      - contrib/suite-builder/automation/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-pkg-orb-size-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Measure Apple Silicon PKG with Orb
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: contrib/suite-builder
+        shell: bash
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      GOPROXY: https://proxy.golang.org,direct
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: contrib/suite-builder
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - name: Install build tooling and check measurement guards
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm --prefix tools ci --ignore-scripts --no-audit --no-fund
+          python3 -m unittest discover -s automation -p '*_test.py'
+      - name: Prepare pinned core and plugins with Orb
+        run: |
+          node automation/ci-bootstrap.mjs darwin-arm64
+          python3 -u automation/build_macos_native.py arm64 --orb-size-preparation
+      - name: Measure PKG with the same compression settings
+        run: python3 -u automation/build_macos_pkg.py --orb-size-test dist/automated/macos-1.1.0/orb-size-source.json
+      - name: Upload size-only test package and report
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: suite-mac-arm64-with-orb-size-only-${{ github.run_number }}
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            contrib/suite-builder/dist/automated/macos-pkg-orb-size-test/*.pkg
+            contrib/suite-builder/dist/automated/macos-pkg-orb-size-test/report-pkg-orb-size.json
+            contrib/suite-builder/dist/automated/macos-pkg-orb-size-test/SHA256SUMS.txt
