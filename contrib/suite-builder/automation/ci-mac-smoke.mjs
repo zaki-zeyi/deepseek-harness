@@ -31,7 +31,9 @@ for(const name of ['bun','lark-cli','mihomo']){
 const inventory=JSON.parse(fs.readFileSync(path.join(resources,'suite-inventory.json')));
 if(inventory.orbIncluded){
   env.DSH_ORB_ELECTRON_PATH=path.join(resources,'dependencies/orb-electron/Electron.app/Contents/MacOS/Electron');
-  await command(env.DSH_ORB_ELECTRON_PATH,['-p','process.versions.electron'],{env:{...env,ELECTRON_RUN_AS_NODE:'1'},timeout:60000});
+  const electron=await command(env.DSH_ORB_ELECTRON_PATH,['-p','process.versions.electron'],{env:{...env,ELECTRON_RUN_AS_NODE:'1'},capture:true,timeout:60000});
+  if(electron.trim()!=='44.0.0')throw Error('Unexpected Orb Electron version');
+  checks.push({name:'native-orb-electron-launch',status:'passed',version:electron.trim()});
 }
 env.OUR_FREE_MODEL_BUN=path.join(bin,'bun');
 // Exercise the installed seed and its executable modes, not the build staging copy.

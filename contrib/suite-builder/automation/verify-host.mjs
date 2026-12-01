@@ -46,11 +46,31 @@ export default async function verifyHost({node,payload,profile,resources,env,plu
       checks.push({name:'industry-research-registered-and-ready',status:'passed'});
     }
     if(plugins.some(p=>p.name==='dsh-orb')) {
-      await new Promise(resolve=>setTimeout(resolve,5000));
-      const r=await fetch(origin+'/.dsh-orb/settings',{headers:{cookie,origin},signal:AbortSignal.timeout(15000)});
-      if(!r.ok)throw Error(`Orb 设置服务未注册或不可用：HTTP ${r.status}`);
-      const data=await r.json();if(!data||typeof data!=='object')throw Error('Orb 设置返回无效');
-      if(data.helperError)throw Error('Orb helper 启动错误：'+data.helperError);
+      const readSettings=async()=>{
+        const r=await fetch(origin+'/.dsh-orb/settings',{headers:{cookie,origin},signal:AbortSignal.timeout(15000)});
+        if(!r.ok)throw Error(`Orb 设置服务未注册或不可用：HTTP ${r.status}`);
+        const data=await r.json();if(!data||typeof data!=='object')throw Error('Orb 设置返回无效');
+        if(data.helperError)throw Error('Orb helper 启动错误：'+data.helperError);
+        return data;
+      };
+      if((env.DSH_SUITE_REQUIRE_ORB_WINDOW??process.env.DSH_SUITE_REQUIRE_ORB_WINDOW)==='1'){
+        const action=await fetch(origin+'/.dsh-orb/ball',{method:'POST',headers:{cookie,origin,'Content-Type':'application/json'},body:JSON.stringify({enabled:true}),signal:AbortSignal.timeout(15000)});
+        if(!action.ok||(await action.json()).ballEnabled!==true)throw Error('Orb 悬浮球开启操作失败');
+        const deadline=Date.now()+60000;
+        let shown,windowReady=false;
+        do {
+          const data=await readSettings();
+          shown=/dsh-orb helper:.*ball (-?\d+),(-?\d+) (\d+)x(\d+)/.exec(text);
+          if(data.ballEnabled===true&&shown&&Number(shown[3])>0&&Number(shown[4])>0){windowReady=true;break;}
+          await new Promise(resolve=>setTimeout(resolve,250));
+        }while(Date.now()<deadline);
+        if(!windowReady)throw Error('Orb 窗口未显示；检查 host-smoke.log: '+text.slice(-2000));
+        checks.push({name:'orb-helper-window-rendered',status:'passed',width:Number(shown[3]),height:Number(shown[4])});
+        checks.push({name:'orb-enable-settings-action',status:'passed'});
+      }else{
+        await new Promise(resolve=>setTimeout(resolve,5000));
+        await readSettings();
+      }
       checks.push({name:'orb-registered-settings-route',status:'passed'});
     }
     for(const plugin of plugins.filter(p=>p.name==='dsh-codex-subscription')) {

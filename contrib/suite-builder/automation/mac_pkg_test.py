@@ -2,11 +2,28 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 from build_macos_pkg import digest, distribution, fingerprint, normalize_payload_modes, verify_input
+import accept_macos_orb_pkg
 
 
 class MacPkgTest(unittest.TestCase):
+    def test_orb_candidate_rejects_same_size_modified_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            file = pathlib.Path(temp) / 'candidate.pkg'
+            file.write_bytes(b'original')
+            checksum = digest(file)
+            source = {'status': 'pkg-size-measured-only', 'orbIncluded': True, 'bytes': 8,
+                      'sha256': checksum, 'inventory': {'voiceModelsBundled': False, 'plugins': [
+                          {'name': 'dsh-orb', 'version': '0.2.1'},
+                          {'name': 'dsh-industry-research', 'version': '0.13.28'}]}}
+            with patch.multiple(accept_macos_orb_pkg, PACKAGE_BYTES=8, PACKAGE_SHA256=checksum):
+                accept_macos_orb_pkg.validate_candidate(file, source)
+                file.write_bytes(b'tampered')
+                with self.assertRaisesRegex(RuntimeError, 'differs from the pinned'):
+                    accept_macos_orb_pkg.validate_candidate(file, source)
+
     @unittest.skipIf(os.name == 'nt', 'System-install read and execute permissions require POSIX semantics')
     def test_root_owned_payload_remains_readable_without_following_links(self):
         with tempfile.TemporaryDirectory() as temp:
