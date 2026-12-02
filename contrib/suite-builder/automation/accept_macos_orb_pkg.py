@@ -10,6 +10,17 @@ from build_macos_pkg import APP, LIMIT, ROOT, digest, fingerprint, install_packa
 
 PACKAGE_BYTES = 525976712
 PACKAGE_SHA256 = 'd91348f4594d2afaa9c6416cd2134ebfc61cce3df3c3264ac56a38ace4322de0'
+REQUIRED_NATIVE_CHECKS = frozenset({'native-orb-electron-launch', 'fresh-orb-helper-window-rendered',
+                                  'existing-orb-helper-window-rendered', 'fresh-orb-enable-settings-action',
+                                  'existing-orb-enable-settings-action', 'native-sharp-image-and-pty-child',
+                                  'fresh-industry-research-registered-and-ready', 'existing-industry-research-registered-and-ready'})
+
+
+def require_native_acceptance(report):
+    names = {c['name'] for c in report['macNativeChecks'] if c['status'] == 'passed'}
+    if (report['status'] != 'packaged-native-verified' or not report['macRuntimeTested']
+            or not REQUIRED_NATIVE_CHECKS.issubset(names)):
+        raise RuntimeError('Installed Orb native acceptance incomplete')
 
 
 def validate_candidate(package, source):
@@ -58,13 +69,7 @@ def main():
     report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2))
     run('node', ROOT / 'automation/ci-mac-smoke.mjs', 'arm64', installed, report_file)
     verified = json.loads(report_file.read_text())
-    names = {c['name'] for c in verified['macNativeChecks'] if c['status'] == 'passed'}
-    required = {'native-orb-electron-launch', 'fresh-orb-helper-window-rendered',
-                'existing-orb-helper-window-rendered', 'fresh-orb-enable-settings-action',
-                'existing-orb-enable-settings-action', 'native-sharp-image-and-pty-child',
-                'fresh-industry-research-registered-and-ready', 'existing-industry-research-registered-and-ready'}
-    if verified['status'] != 'packaged-native-verified' or not required.issubset(names):
-        raise RuntimeError('Installed Orb PKG native acceptance incomplete')
+    require_native_acceptance(verified)
     if digest(package) != PACKAGE_SHA256:
         raise RuntimeError('PKG changed during native acceptance')
     verified.update(status='pkg-installed-native-verified', orbWindowTested=True, orbSettingsActionTested=True)

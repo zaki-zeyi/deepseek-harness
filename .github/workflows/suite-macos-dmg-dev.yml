@@ -1,0 +1,67 @@
+name: Community suite Mac DMG development build
+
+on:
+  push:
+    branches: [codex/suite-mac-dmg-dev-20261202]
+    paths:
+      - .github/workflows/suite-macos-dmg-dev.yml
+      - contrib/suite-builder/automation/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: suite-dmg-dev-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    name: Build and verify Apple Silicon development DMG
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: contrib/suite-builder
+        shell: bash
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      DSH_SUITE_REQUIRE_ORB_WINDOW: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: contrib/suite-builder
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: suite-mac-arm64-pkg-with-orb-1
+          run-id: 46568024189
+          github-token: ${{ github.token }}
+          path: contrib/suite-builder/build/accepted-orb-input
+      - name: Check development DMG and payload guards
+        run: python3 -m unittest discover -s automation -p '*_test.py'
+      - name: Build DMG, mount, copy and verify native startup
+        run: python3 -u automation/build_macos_dmg_dev.py build/accepted-orb-input
+      - name: Upload single development DMG
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          path: contrib/suite-builder/dist/automated/macos-dmg-dev/*.dmg
+          archive: false
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload developer verification reports separately
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: suite-mac-arm64-dmg-dev-reports-${{ github.run_number }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            contrib/suite-builder/dist/automated/macos-dmg-dev/report-dmg-dev.json
+            contrib/suite-builder/dist/automated/macos-dmg-dev/SHA256SUMS.txt
